@@ -30,6 +30,20 @@ except PackageNotFoundError:
     LIBRARY_USER_AGENT = "pystromligning"
 
 
+def requires_electricity_price(product: dict) -> bool:
+    """Whether the customer's own electricity price is needed for a product.
+
+    A fixed-price product with ``fixedPriceKind`` ``period`` has the same price
+    for every customer in each period (e.g. a monthly price), which the API
+    knows. Any other fixed-price product locks the price at signup, so each
+    customer has their own.
+    """
+    return (
+        product.get("productType") == "fixed"
+        and product.get("fixedPriceKind") != "period"
+    )
+
+
 def _midnight_utc() -> str:
     """Return local midnight today as a UTC timestamp for the API."""
     return (
@@ -174,13 +188,14 @@ class Stromligning:
         for company in companies:
             company_name = company["name"]
             for product in company["products"]:
-                company_list.append(
-                    {
-                        "id": product["id"],
-                        "name": f"{company_name} - {product['name']}",
-                        "productType": product["productType"],
-                    }
-                )
+                entry = {
+                    "id": product["id"],
+                    "name": f"{company_name} - {product['name']}",
+                    "productType": product["productType"],
+                }
+                if product["productType"] == "fixed":
+                    entry["fixedPriceKind"] = product.get("fixedPriceKind")
+                company_list.append(entry)
 
         company_list.sort(key=itemgetter("name"))
         self.available_production_agreements = [
@@ -210,11 +225,12 @@ class Stromligning:
         )
 
         if self.company["productType"] == "fixed":
-            if self.electricity_price is None:
+            if self.electricity_price is not None:
+                url += f"&electricityPrice={self.electricity_price}"
+            elif requires_electricity_price(self.company):
                 raise FixedPriceRequired(
                     "Set the agreed electricity price before updating"
                 )
-            url += f"&electricityPrice={self.electricity_price}"
 
         _LOGGER.debug("Fetching electricity prices")
 

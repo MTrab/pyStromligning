@@ -5,7 +5,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from pystromligning import Stromligning
+from pystromligning import Stromligning, requires_electricity_price
 from pystromligning.exceptions import FixedPriceRequired
 
 
@@ -82,3 +82,74 @@ def test_non_numeric_amount(price):
     """Booleans and text are not electricity prices."""
     with pytest.raises(TypeError):
         client().set_electricity_price(price)
+
+
+@pytest.mark.parametrize(
+    ("product", "required"),
+    [
+        ({"productType": "fixed", "fixedPriceKind": "period"}, False),
+        ({"productType": "fixed", "fixedPriceKind": "signup"}, True),
+        ({"productType": "fixed", "fixedPriceKind": None}, True),
+        ({"productType": "fixed"}, True),
+        ({"productType": "variable"}, False),
+    ],
+)
+def test_requires_electricity_price(product, required):
+    """Only a price locked at signup is the customer's own."""
+    assert requires_electricity_price(product) is required
+
+
+def test_fixed_price_kind_is_preserved():
+    """Product selection keeps how a fixed price is set."""
+    api = client()
+    api._get_response = Mock(
+        return_value=[
+            {
+                "name": "Provider",
+                "products": [
+                    {
+                        "id": "monthly",
+                        "name": "Monthly",
+                        "productType": "fixed",
+                        "fixedPriceKind": "period",
+                    },
+                    {"id": "spot", "name": "Spot", "productType": "variable"},
+                ],
+            }
+        ]
+    )
+    products = {product["id"]: product for product in api._get_companies()}
+    assert products["monthly"]["fixedPriceKind"] == "period"
+    assert "fixedPriceKind" not in products["spot"]
+
+
+def test_period_price_uses_the_api_price():
+    """A period price is the same for every customer, so none is sent."""
+    api = client()
+    api.company["fixedPriceKind"] = "period"
+    api._get_response = Mock(return_value={"prices": []})
+    api.update("2026-12-01T00:00:00.000Z")
+    params = parse_qs(urlsplit(api._get_response.call_args.args[0]).query)
+    assert "electricityPrice" not in params
+    assert params["productId"] == ["fixed"]
+
+
+def test_period_price_can_be_overridden():
+    """A price set for a period product still reaches the API."""
+    api = client()
+    api.company["fixedPriceKind"] = "period"
+    api.set_electricity_price(1.5)
+    api._get_response = Mock(return_value={"prices": []})
+    api.update("2026-12-01T00:00:00.000Z")
+    params = parse_qs(urlsplit(api._get_response.call_args.args[0]).query)
+    assert float(params["electricityPrice"][0]) == 1.5
+
+
+def test_signup_price_is_still_required():
+    """A price locked at signup cannot come from the API."""
+    api = client()
+    api.company["fixedPriceKind"] = "signup"
+    api._get_response = Mock()
+    with pytest.raises(FixedPriceRequired):
+        api.update()
+    api._get_response.assert_not_called()
